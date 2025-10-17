@@ -1,79 +1,65 @@
 package services
 
 import (
-	"context"
-	"database/sql"
-	"github.com/google/uuid"
-	"github.com/minio/minio-go/v7"
-	"io"
 	"log"
+	"minIO/config"
 	"minIO/models"
-	"path/filepath"
-	"strings"
-	"time"
+	"os"
+
+	"github.com/minio/minio-go/v7"
 )
 
-type FileService struct {
+type Service struct {
 	MinioClient *minio.Client
-	DB          *sql.DB
 }
 
-func NewFileService(minioClient *minio.Client, db *sql.DB) *FileService {
-	return &FileService{MinioClient: minioClient, DB: db}
+func NewService(minioClient *minio.Client) *Service {
+	return &Service{MinioClient: minioClient}
 }
 
-func (s *FileService) UploadFile(file io.Reader, filename string, size int64, contentType string) (*models.File, error) {
-	id := uuid.New().String()
-	ext := strings.ToLower(filepath.Ext(filename))
-	name := id + ext
-
-	_, err := s.MinioClient.PutObject(context.Background(), "files", name, file, size, minio.PutObjectOptions{
-		ContentType: contentType,
-	})
+func (s *Service) UploadFile(file *os.File, originalName string) error {
+	// Загружаем файл в MinIO
+	_, err := s.MinioClient.FPutObject("mybucket", originalName, file.Name(), minio.PutObjectOptions{ContentType: "application/octet-stream"})
 	if err != nil {
-		log.Println("Error uploading file:", err)
+		log.Println("Error uploading file to MinIO:", err)
+		return err
+	}
+
+	// Получаем информацию о файле
+	fileInfo, err := file.Stat()
+	if err != nil {
+		log.Println("Error getting file info:", err)
+		return err
+	}
+
+	// Сохраняем метаданные в PostgreSQL
+	newFile := models.File{
+		OriginalName: originalName,
+		Size:         fileInfo.Size(),
+		MinioPath:    "mybucket/" + originalName,
+	}
+	err = config.DB.Create(&newFile).Error
+	if err != nil {
+		log.Println("Error saving file metadata to PostgreSQL:", err)
+		return err
+	}
+
+	return nil
+}
+
+func (s *Service) DownloadFile(filename string) (*minio.Object, error) {
+	var file models.File
+	err := config.DB.Where("original_name = ?", filename).First(&file).Error
+	if err != nil {
+		log.Println("File not found in database:", err)
 		return nil, err
 	}
 
-	_, err = s.DB.Exec(
-		"INSERT INTO files (id, name, original_name, size, content_type) VALUES ($1, $2, $3, $4, $5)",
-		id, name, filename, size, contentType,
-	)
+	object, err := s.MinioClient.GetObject("mybucket", file.OriginalName, minio.GetObjectOptions{})
 	if err != nil {
-		log.Println("Error saving file metadata:", err)
+		log.Println("Error downloading file from MinIO:", err)
 		return nil, err
 	}
 
-	return &models.File{
-		ID:           id,
-		Name:         name,
-		OriginalName: filename,
-		Size:         size,
-		ContentType:  contentType,
-		UploadedAt:   time.Now(),
-	}, nil
-}
-
-func (s *FileService) GetFile(id string) (*minio.Object, string, error) {
-	exts := []string{"", ".jpg", ".png", ".pdf", ".txt", ".zip", ".docx", ".mp4"}
-	var obj *minio.Object
-	var name string
-	var err error
-
-	for _, ext := range exts {
-		n := id + ext
-		obj, err = s.MinioClient.GetObject(context.Background(), "files", n, minio.GetObjectOptions{})
-		if err == nil {
-			if _, err = obj.Stat(); err == nil {
-				name = n
-				break
-			}
-		}
-	}
-
-	if name == "" {
-		return nil, "", err
-	}
-
-	return obj, name, nil
+	return object, nil
 }

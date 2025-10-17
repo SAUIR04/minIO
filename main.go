@@ -1,29 +1,21 @@
 package main
 
 import (
+	"github.com/gin-gonic/gin"
 	"log"
 	"minIO/config"
 	"minIO/controllers"
 	"minIO/services"
-	"net/http"
 )
 
 func main() {
+	config.InitMinioClient()
+	config.InitPostgres()
 
-	db, err := config.InitDB()
-	if err != nil {
-		log.Fatal("Error initializing database:", err)
-	}
-	minioClient, err := config.InitMinio()
-	if err != nil {
-		log.Fatal("Error initializing MinIO:", err)
-	}
-	fileService := services.NewFileService(minioClient, db)
-	fileController := controllers.NewFileController(fileService)
-
-	http.HandleFunc("/upload", fileController.Upload)
-	http.HandleFunc("/download", fileController.Download)
-
-	log.Println("Server started at http://localhost:8080")
-	log.Fatal(http.ListenAndServe(":8080", nil))
+	minioService := services.NewService(config.MinioClient)
+	controller := controllers.NewController(minioService)
+	
+	r := gin.Default()
+	controller.RegisterRoutes(r)
+	r.Run(":8080")
 }
