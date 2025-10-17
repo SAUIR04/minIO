@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   postgres:
     image: postgres:16
@@ -13,6 +11,12 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 5s
+      retries: 5
+      start_period: 10s
+      timeout: 5s
 
   minio-file-service:
     image: minio/minio:latest
@@ -28,21 +32,30 @@ services:
       - minio_data:/data
     restart: unless-stopped
 
-  go-app:
+  app:
     build: .
-    container_name: go-minio-app
+    container_name: minio-app
     ports:
       - "8080:8080"
     environment:
-      DATABASE_URL: postgres://admin:admin123@postgres:5432/filesdb?sslmode=disable
-      MINIO_URL: minio-file-service:9000
-      MINIO_USERNAME: admin
-      MINIO_PASSWORD: admin12345
-      MINIO_BUCKET: mybucket
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: 2004
+      DB_NAME: mydb
+      DB_SSLMODE: disable
+      MINIO_ENDPOINT: minio-file-service:9000
+      MINIO_ACCESS_KEY: admin
+      MINIO_SECRET_KEY: admin12345
+      MINIO_BUCKET: mybucket 
+      MINIO_SECURE: "false"
     depends_on:
-      - minio-file-service
-      - postgres
+      postgres:
+        condition: service_healthy
+      minio-file-service:
+        condition: service_started
     restart: unless-stopped
+
 
 volumes:
   minio_data:

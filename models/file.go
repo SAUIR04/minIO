@@ -1,10 +1,12 @@
 package models
 
-import "github.com/jinzhu/gorm"
+import "time"
 
 type File struct {
-	gorm.Model
-	OriginalName string `gorm:"size:255"`
-	Size         int64
-	MinioPath    string `gorm:"size:255"`
+	ID           string    `json:"id"`
+	Name         string    `json:"name"`
+	OriginalName string    `json:"original_name"`
+	Size         int64     `json:"size"`
+	ContentType  string    `json:"content_type"`
+	UploadedAt   time.Time `json:"uploaded_at"`
 }

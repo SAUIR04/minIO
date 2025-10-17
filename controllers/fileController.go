@@ -1,65 +1,105 @@
-package controller
+package controllers
 
 import (
-	"github.com/gin-gonic/gin"
+	"bytes"
+	"encoding/json"
+	"io"
 	"log"
 	"minIO/services"
 	"net/http"
-	"os"
+	"strconv"
 )
 
-type Controller struct {
-	Services *services.Service
+type FileController struct {
+	service *services.FileService
 }
 
-func NewController(service *services.Service) *Controller {
-	return &Controller{Services: service}
+func NewFileController(service *services.FileService) *FileController {
+	return &FileController{service: service}
 }
 
-func (ctrl *Controller) RegisterRoutes(router *gin.Engine) {
-	router.POST("/upload", ctrl.UploadFile)
-	router.GET("/download/:filename", ctrl.DownloadFile)
+func (fc *FileController) Upload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	if err := r.ParseMultipartForm(32 << 20); err != nil { // 32MB
+		http.Error(w, "invalid multipart form", http.StatusBadRequest)
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		http.Error(w, "file is required", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	contentType := header.Header.Get("Content-Type")
+
+	// Best-effort content type detection if header missing
+	var reader io.Reader = file
+	if contentType == "" {
+		buf := make([]byte, 512)
+		n, _ := io.ReadFull(file, buf)
+		if n > 0 {
+			contentType = http.DetectContentType(buf[:n])
+			reader = io.MultiReader(bytes.NewReader(buf[:n]), file)
+		}
+	}
+
+	size := header.Size
+	if size <= 0 && r.ContentLength > 0 {
+		size = r.ContentLength
+	}
+
+	saved, err := fc.service.UploadFile(io.NopCloser(reader), header.Filename, size, contentType)
+	if err != nil {
+		log.Println("upload failed:", err)
+		http.Error(w, "upload failed", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(saved)
 }
 
-func (ctrl *Controller) UploadFile(c *gin.Context) {
-	file, _, err := c.Request.FormFile("file")
-	if err != nil {
-		log.Println("Error reading file:", err)
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Could not read file"})
+func (fc *FileController) Download(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	tempFile, err := os.CreateTemp("", "upload-*.tmp")
-	if err != nil {
-		log.Println("Error creating temp file:", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not create temp file"})
-		return
-	}
-	defer tempFile.Close()
-
-	_, err = tempFile.ReadFrom(file)
-	if err != nil {
-		log.Println("Error writing file to temp:", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not write to temp file"})
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		http.Error(w, "id is required", http.StatusBadRequest)
 		return
 	}
 
-	err = ctrl.Services.UploadFile(tempFile, c.PostForm("original_name"))
+	obj, name, err := fc.service.GetFile(id)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "File upload failed"})
+		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"message": "File uploaded successfully"})
-}
-
-func (ctrl *Controller) DownloadFile(c *gin.Context) {
-	filename := c.Param("filename")
-
-	object, err := ctrl.Services.DownloadFile(filename)
+	stat, err := obj.Stat()
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
+		http.Error(w, "unable to stat object", http.StatusInternalServerError)
 		return
 	}
-	c.DataFromReader(http.StatusOK, -1, "application/octet-stream", object, nil)
+
+	if stat.ContentType != "" {
+		w.Header().Set("Content-Type", stat.ContentType)
+	} else {
+		w.Header().Set("Content-Type", "application/octet-stream")
+	}
+	if stat.Size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(stat.Size, 10))
+	}
+	w.Header().Set("Content-Disposition", "attachment; filename=\""+name+"\"")
+
+	if _, err := io.Copy(w, obj); err != nil {
+		log.Println("stream error:", err)
+	}
 }
